@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 
 function GitHubIcon() {
@@ -10,6 +12,22 @@ function GitHubIcon() {
 
 export default function Login() {
   const { login } = useAuth();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  // login() redirects away on success, so pending is only cleared on failure.
+  // The backend may be cold here -- this is the first request a visitor makes
+  // and it can take over a minute -- so the button has to say something.
+  async function handleLogin() {
+    setPending(true);
+    setError('');
+    try {
+      await login();
+    } catch (err) {
+      setError(err.message || 'Could not reach the server. Please try again.');
+      setPending(false);
+    }
+  }
 
   return (
     <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
@@ -24,12 +42,21 @@ export default function Login() {
         </p>
 
         <button
-          onClick={login}
-          className="inline-flex items-center gap-2 px-6 py-2.5 bg-zinc-100 text-zinc-900 text-sm font-medium rounded-lg hover:bg-white transition-colors cursor-pointer"
+          onClick={handleLogin}
+          disabled={pending}
+          className="inline-flex items-center gap-2 px-6 py-2.5 bg-zinc-100 text-zinc-900 text-sm font-medium rounded-lg hover:bg-white transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-70 disabled:hover:bg-zinc-100"
         >
-          <GitHubIcon />
-          Sign in with GitHub
+          {pending ? (
+            <Loader2 size={18} className="animate-spin" />
+          ) : (
+            <GitHubIcon />
+          )}
+          {pending ? 'Connecting...' : 'Sign in with GitHub'}
         </button>
+
+        {error && (
+          <p className="mt-4 text-xs leading-relaxed text-red-400">{error}</p>
+        )}
 
         <p className="text-xs text-zinc-600 mt-4">
           We request repo access to index your private repositories.

@@ -107,6 +107,49 @@ npm run dev
 docker compose up --build
 ```
 
+## Operations
+
+### Health endpoints
+
+| Endpoint | Touches the database | Use it for |
+|---|---|---|
+| `GET /health` | No | Liveness. Point the platform health check here so a database blip cannot trigger a restart loop. |
+| `GET /health/db` | Yes, runs `SELECT 1` | Readiness and the keep-alive ping. Returns 503 when Postgres is unreachable. |
+
+### Keeping the free tiers alive
+
+Supabase pauses a free project after about a week with no **database**
+activity, and restoring it is a manual click in their dashboard — so the live
+app stays broken until somebody notices. `.github/workflows/keep-alive.yml`
+pings `/health/db` every six hours to prevent that, and fails the job (which
+emails you) if the check does not come back healthy.
+
+Point any keep-alive at `/health/db`, never `/health`. `/health` issues no
+query, so pinging it keeps the web service warm while the database pauses
+underneath it.
+
+GitHub disables scheduled workflows in a repository with no commits for 60
+days. If this repo goes quiet for two months, re-enable the schedule from the
+Actions tab.
+
+Render's free tier is a separate problem: it spins the service down after
+about 15 minutes idle and a cold start takes over a minute. Pinging it often
+enough to stay warm around the clock consumes essentially the whole 750-hour
+monthly free allowance, so the workflow above does not try.
+
+### Interrupted indexing
+
+Indexing runs as an in-process background task, so no job survives the process
+that started it — and on a free tier that spins down constantly, that happens
+often. On startup the app resets any repo still marked `queued` or `indexing`
+to `failed`, which re-opens `POST /repos/{id}/reindex`. That endpoint rejects
+those two statuses with a 409, so without the reset an interrupted repo would
+deadlock: claiming to be working, with nothing working on it, and the one
+recovery path refusing to run.
+
+Resuming re-embeds only chunks whose vector is still `NULL`, so no completed
+work is repeated.
+
 ## Project Structure
 
 ```

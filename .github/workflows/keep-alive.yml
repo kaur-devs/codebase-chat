@@ -1,0 +1,52 @@
+# Keeps the Supabase database from pausing.
+#
+# Supabase pauses a free project after roughly seven days with no database
+# activity, and restoring it is a manual click in their dashboard -- which
+# means the live app stays broken until someone notices. This hits an endpoint
+# that runs a real query, so the project never goes idle long enough to pause.
+#
+# It deliberately targets /health/db, not /health: /health is liveness only
+# and never touches Postgres, so pinging that would keep the web service warm
+# while the database quietly paused underneath it.
+#
+# If the check fails, the job fails, and GitHub emails you. That doubles as
+# free uptime monitoring.
+#
+# CAVEAT: GitHub disables scheduled workflows in a repository with no commits
+# for 60 days. If this repo goes quiet for two months, the schedule stops and
+# the database will pause again. Re-enable it from the Actions tab.
+
+name: Keep database awake
+
+on:
+  schedule:
+    # Every six hours. Far more often than the ~7-day pause window needs,
+    # which leaves plenty of slack for GitHub delaying scheduled runs under
+    # load, or skipping some entirely.
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the database health endpoint
+        run: |
+          URL="https://codebase-chat-djqf.onrender.com/health/db"
+
+          # Render's free tier spins the service down when idle, and a cold
+          # start takes over a minute. Retry rather than reporting a false
+          # outage: three attempts, generous timeout, pause between.
+          for attempt in 1 2 3; do
+            echo "Attempt $attempt..."
+            code=$(curl -sS -o response.txt -w "%{http_code}" --max-time 180 "$URL" || echo "000")
+            echo "  HTTP $code -- $(cat response.txt 2>/dev/null)"
+            if [ "$code" = "200" ]; then
+              echo "Database is awake."
+              exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep 30
+          done
+
+          echo "::error::Database health check failed after 3 attempts."
+          exit 1

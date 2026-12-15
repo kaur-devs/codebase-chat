@@ -22,10 +22,12 @@ export function AuthProvider({ children }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const login = useCallback(() => {
-    apiGet('/auth/login').then((data) => {
-      window.location.href = data.url;
-    });
+  // Returns the promise so the caller can show a pending state and surface
+  // failures. Previously a rejection here was swallowed, so a cold or down
+  // backend made the sign-in button look inert -- click, and nothing at all.
+  const login = useCallback(async () => {
+    const data = await apiGet('/auth/login');
+    window.location.href = data.url;
   }, []);
 
   const handleCallback = useCallback(async (code, state) => {
