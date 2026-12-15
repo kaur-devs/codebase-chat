@@ -1,8 +1,16 @@
 import { useState, useRef, useEffect } from 'react';
-import { Send, Square, MessageSquare } from 'lucide-react';
+import { Send, Square, MessageSquare, Loader2, AlertCircle, RotateCw } from 'lucide-react';
 import MessageBubble from './MessageBubble';
 
-export default function ChatPanel({ messages, isStreaming, onSend, onStop, repoName }) {
+export default function ChatPanel({
+  messages,
+  isStreaming,
+  onSend,
+  onStop,
+  repoName,
+  repo,
+  onReindex,
+}) {
   const [input, setInput] = useState('');
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
@@ -15,10 +23,13 @@ export default function ChatPanel({ messages, isStreaming, onSend, onStop, repoN
     inputRef.current?.focus();
   }, [repoName]);
 
+  const status = repo?.status;
+  const ready = status === 'ready';
+
   function handleSubmit(e) {
     e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if (!trimmed || isStreaming || !ready) return;
     onSend(trimmed);
     setInput('');
   }
@@ -30,6 +41,65 @@ export default function ChatPanel({ messages, isStreaming, onSend, onStop, repoN
           <MessageSquare size={48} className="mx-auto text-zinc-700 mb-4" />
           <h2 className="text-lg font-medium text-zinc-400">No repo selected</h2>
           <p className="text-sm text-zinc-600 mt-1">Index a repository to start chatting</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!ready) {
+    const total = repo?.chunk_count || 0;
+    const done = repo?.embedded_count || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+
+    return (
+      <div className="flex-1 flex items-center justify-center px-6">
+        <div className="text-center max-w-sm w-full">
+          {status === 'failed' ? (
+            <>
+              <AlertCircle size={40} className="mx-auto text-red-400/70 mb-4" />
+              <h2 className="text-base font-medium text-zinc-300">Indexing failed</h2>
+              {repo?.error && (
+                <p className="text-xs text-red-400/80 mt-2 leading-relaxed break-words">
+                  {repo.error}
+                </p>
+              )}
+              {total > 0 && (
+                <p className="text-xs text-zinc-600 mt-2">
+                  {done} of {total} chunks were embedded before it stopped. Resuming
+                  picks up from there.
+                </p>
+              )}
+              <button
+                onClick={() => onReindex(repo.id)}
+                className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm text-white bg-violet-600 hover:bg-violet-500 rounded-lg transition-colors cursor-pointer"
+              >
+                <RotateCw size={14} />
+                Resume indexing
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 size={40} className="mx-auto text-violet-400 mb-4 animate-spin" />
+              <h2 className="text-base font-medium text-zinc-300">
+                {status === 'queued' ? 'Queued for indexing' : 'Indexing this repo'}
+              </h2>
+              <p className="text-xs text-zinc-600 mt-1">
+                {total > 0
+                  ? `${done} of ${total} chunks embedded`
+                  : 'Cloning and parsing files...'}
+              </p>
+              <div className="mt-4 h-1 bg-zinc-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-violet-500 transition-[width] duration-700"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <p className="text-xs text-zinc-600 mt-4 leading-relaxed">
+                This keeps running if you close the tab. Embedding is rate limited by
+                the Voyage free tier, so large repos take a while.
+              </p>
+            </>
+          )}
         </div>
       </div>
     );

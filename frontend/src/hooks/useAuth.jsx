@@ -28,8 +28,10 @@ export function AuthProvider({ children }) {
     });
   }, []);
 
-  const handleCallback = useCallback(async (code) => {
-    const data = await apiGet(`/auth/callback?code=${code}`);
+  const handleCallback = useCallback(async (code, state) => {
+    const query = new URLSearchParams({ code });
+    if (state) query.set('state', state);
+    const data = await apiGet(`/auth/callback?${query}`);
     localStorage.setItem('token', data.token);
     setUser(data.user);
     return data.user;

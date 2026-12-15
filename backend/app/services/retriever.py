@@ -2,7 +2,7 @@ import json
 import re
 
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.repo import Chunk, Repo
@@ -67,6 +67,41 @@ def find_related_files(import_graph: dict[str, list[str]], file_path: str) -> li
     return list(related)[:3]
 
 
+# Import graphs are derived from chunk text, which never changes once a repo is
+# indexed. Rebuilding one per question meant loading every chunk in the repo on
+# every message. Cache it, keyed by chunk count so a reindex invalidates it.
+_graph_cache: dict[int, tuple[int, dict[str, list[str]], list[dict]]] = {}
+
+
+async def _get_graph_and_chunks(
+    db: AsyncSession, repo_id: int
+) -> tuple[dict[str, list[str]], list[dict]]:
+    count_result = await db.execute(
+        select(func.count()).select_from(Chunk).where(Chunk.repo_id == repo_id)
+    )
+    chunk_count = count_result.scalar() or 0
+
+    cached = _graph_cache.get(repo_id)
+    if cached and cached[0] == chunk_count:
+        return cached[1], cached[2]
+
+    rows = await db.execute(
+        select(Chunk.file_path, Chunk.code_text, Chunk.language).where(Chunk.repo_id == repo_id)
+    )
+    all_chunks = [dict(row._mapping) for row in rows]
+    graph = build_import_graph(all_chunks)
+
+    _graph_cache[repo_id] = (chunk_count, graph, all_chunks)
+    return graph, all_chunks
+
+
+def invalidate_graph_cache(repo_id: int | None = None) -> None:
+    if repo_id is None:
+        _graph_cache.clear()
+    else:
+        _graph_cache.pop(repo_id, None)
+
+
 async def retrieve_context(
     db: AsyncSession,
     repo_id: int,
@@ -81,12 +116,7 @@ async def retrieve_context(
     if not repo:
         raise ValueError("Repository not found")
 
-    all_chunks_result = await db.execute(
-        select(Chunk.file_path, Chunk.code_text, Chunk.language)
-        .where(Chunk.repo_id == repo_id)
-    )
-    all_chunks = [dict(row._mapping) for row in all_chunks_result]
-    import_graph = build_import_graph(all_chunks)
+    import_graph, all_chunks = await _get_graph_and_chunks(db, repo_id)
 
     retrieved_files = {c["file_path"] for c in similar_chunks}
     related_files = set()

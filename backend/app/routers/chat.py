@@ -2,7 +2,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -134,15 +134,60 @@ async def list_conversations(
     ]
 
 
+class RenameConversationRequest(BaseModel):
+    title: str
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Title cannot be empty")
+        return v[:255]
+
+
+async def _owned_conversation(
+    db: AsyncSession, conversation_id: int, user: User
+) -> Conversation:
+    conversation = await db.get(Conversation, conversation_id)
+    if not conversation or conversation.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conversation
+
+
+@router.patch("/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: int,
+    request: RenameConversationRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    conversation = await _owned_conversation(db, conversation_id, user)
+    conversation.title = request.title
+    await db.commit()
+    return {"id": conversation.id, "title": conversation.title}
+
+
+@router.delete("/conversations/{conversation_id}")
+async def delete_conversation(
+    conversation_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete a conversation. Its messages go with it via cascade."""
+    conversation = await _owned_conversation(db, conversation_id, user)
+    await db.delete(conversation)
+    await db.commit()
+    return {"status": "deleted", "id": conversation_id}
+
+
 @router.get("/messages/{conversation_id}")
 async def get_messages(
     conversation_id: int,
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    conversation = await db.get(Conversation, conversation_id)
-    if not conversation or conversation.user_id != user.id:
-        raise HTTPException(status_code=404, detail="Conversation not found")
+    await _owned_conversation(db, conversation_id, user)
 
     result = await db.execute(
         select(Message)

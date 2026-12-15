@@ -22,6 +22,8 @@ export default function RepoInput({ onIndexed, onClose }) {
 
     setLoading(true);
     try {
+      // Returns 202 immediately; indexing continues server-side and Home
+      // polls for progress, so this modal can close right away.
       const repo = await apiPost('/repos/index', { url: trimmed });
       onIndexed(repo);
     } catch (err) {
@@ -63,9 +65,14 @@ export default function RepoInput({ onIndexed, onClose }) {
           {loading && (
             <div className="flex items-center gap-2 mt-3 text-xs text-violet-400">
               <Loader2 size={14} className="animate-spin" />
-              Cloning and indexing... this may take a minute for large repos.
+              Queueing...
             </div>
           )}
+
+          <p className="mt-3 text-xs text-zinc-600 leading-relaxed">
+            Indexing runs in the background and can take a while for large repos.
+            You can close this and watch progress in the sidebar.
+          </p>
 
           <div className="flex gap-2 mt-4">
             <button

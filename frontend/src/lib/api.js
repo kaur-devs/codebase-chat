@@ -34,6 +34,19 @@ export async function apiPost(path, body) {
   return res.json();
 }
 
+export async function apiPatch(path, body) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Request failed' }));
+    throw new Error(err.detail || 'Request failed');
+  }
+  return res.json();
+}
+
 export async function apiDelete(path) {
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'DELETE',
@@ -47,7 +60,6 @@ export async function apiDelete(path) {
 }
 
 export function streamChat(body, onToken, onSources, onDone, onError) {
-  const token = getToken();
   const controller = new AbortController();
 
   fetch(`${API_BASE}/chat/`, {

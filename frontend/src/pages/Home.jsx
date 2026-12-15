@@ -4,17 +4,24 @@ import ChatPanel from '../components/ChatPanel';
 import FileTree from '../components/FileTree';
 import RepoInput from '../components/RepoInput';
 import { useChat } from '../hooks/useChat';
-import { apiGet, apiDelete } from '../lib/api';
+import { apiGet, apiPost, apiPatch, apiDelete } from '../lib/api';
+
+const ACTIVE = ['queued', 'indexing'];
 
 export default function Home() {
   const [repos, setRepos] = useState([]);
-  const [selectedRepo, setSelectedRepo] = useState(null);
+  const [selectedRepoId, setSelectedRepoId] = useState(null);
   const [repoDetail, setRepoDetail] = useState(null);
   const [conversations, setConversations] = useState([]);
   const [selectedConversation, setSelectedConversation] = useState(null);
   const [showRepoInput, setShowRepoInput] = useState(false);
 
   const { messages, isStreaming, sendMessage, stopStreaming, clearMessages, loadMessages } = useChat();
+
+  // Derived, not stored: polling refreshes `repos`, so reading the selection
+  // out of that array keeps status and progress live instead of frozen at
+  // whatever they were when the user clicked.
+  const selectedRepo = repos.find((r) => r.id === selectedRepoId) || null;
 
   const fetchRepos = useCallback(async () => {
     try {
@@ -29,19 +36,30 @@ export default function Home() {
     fetchRepos();
   }, [fetchRepos]);
 
+  // While any repo is queued or indexing, poll the list so the sidebar shows
+  // live progress and flips to ready on its own. Stops once nothing is active.
+  const hasActive = repos.some((r) => ACTIVE.includes(r.status));
   useEffect(() => {
-    if (!selectedRepo) {
+    if (!hasActive) return;
+    const id = setInterval(fetchRepos, 4000);
+    return () => clearInterval(id);
+  }, [hasActive, fetchRepos]);
+
+  // Keyed on the id, not the object: the polled array hands back a new object
+  // every few seconds, which would otherwise refetch on every tick.
+  useEffect(() => {
+    if (!selectedRepoId) {
       setConversations([]);
       setRepoDetail(null);
       return;
     }
 
-    apiGet(`/repos/${selectedRepo.id}`).then(setRepoDetail).catch(() => {});
-    apiGet(`/chat/conversations/${selectedRepo.id}`).then(setConversations).catch(() => {});
-  }, [selectedRepo]);
+    apiGet(`/repos/${selectedRepoId}`).then(setRepoDetail).catch(() => {});
+    apiGet(`/chat/conversations/${selectedRepoId}`).then(setConversations).catch(() => {});
+  }, [selectedRepoId]);
 
   function handleSelectRepo(repo) {
-    setSelectedRepo(repo);
+    setSelectedRepoId(repo.id);
     setSelectedConversation(null);
     clearMessages();
   }
@@ -61,12 +79,47 @@ export default function Home() {
     clearMessages();
   }
 
+  async function handleDeleteConversation(convId) {
+    try {
+      await apiDelete(`/chat/conversations/${convId}`);
+      setConversations((prev) => prev.filter((c) => c.id !== convId));
+      if (selectedConversation?.id === convId) {
+        setSelectedConversation(null);
+        clearMessages();
+      }
+    } catch {
+      // leave the list as-is; the next poll or reselect will reconcile
+    }
+  }
+
+  async function handleRenameConversation(convId, title) {
+    try {
+      const updated = await apiPatch(`/chat/conversations/${convId}`, { title });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: updated.title } : c))
+      );
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleReindex(repoId) {
+    try {
+      await apiPost(`/repos/${repoId}/reindex`, {});
+      setRepos((prev) =>
+        prev.map((r) => (r.id === repoId ? { ...r, status: 'indexing', error: null } : r))
+      );
+    } catch {
+      // ignore
+    }
+  }
+
   async function handleDeleteRepo(repoId) {
     try {
       await apiDelete(`/repos/${repoId}`);
       setRepos((prev) => prev.filter((r) => r.id !== repoId));
-      if (selectedRepo?.id === repoId) {
-        setSelectedRepo(null);
+      if (selectedRepoId === repoId) {
+        setSelectedRepoId(null);
         setRepoDetail(null);
         clearMessages();
       }
@@ -77,13 +130,13 @@ export default function Home() {
 
   function handleRepoIndexed(repo) {
     setRepos((prev) => [repo, ...prev]);
-    setSelectedRepo(repo);
+    setSelectedRepoId(repo.id);
     setShowRepoInput(false);
     clearMessages();
   }
 
   function handleSend(question) {
-    if (!selectedRepo) return;
+    if (!selectedRepo || selectedRepo.status !== 'ready') return;
     sendMessage(selectedRepo.id, question);
   }
 
@@ -99,7 +152,10 @@ export default function Home() {
         selectedConversation={selectedConversation}
         onSelectConversation={handleSelectConversation}
         onNewConversation={handleNewConversation}
+        onDeleteConversation={handleDeleteConversation}
+        onRenameConversation={handleRenameConversation}
         onDeleteRepo={handleDeleteRepo}
+        onReindexRepo={handleReindex}
         onAddRepo={() => setShowRepoInput(true)}
       />
 
@@ -110,6 +166,8 @@ export default function Home() {
           onSend={handleSend}
           onStop={stopStreaming}
           repoName={repoName}
+          repo={selectedRepo}
+          onReindex={handleReindex}
         />
 
         {repoDetail?.file_tree && (

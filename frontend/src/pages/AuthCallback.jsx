@@ -11,12 +11,13 @@ export default function AuthCallback() {
 
   useEffect(() => {
     const code = searchParams.get('code');
+    const state = searchParams.get('state');
     if (!code) {
       setError('No authorization code received');
       return;
     }
 
-    handleCallback(code)
+    handleCallback(code, state)
       .then(() => navigate('/', { replace: true }))
       .catch((err) => setError(err.message));
   }, [searchParams, handleCallback, navigate]);

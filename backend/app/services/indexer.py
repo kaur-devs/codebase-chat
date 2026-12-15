@@ -4,7 +4,10 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.repo import Repo
+from app.database import async_session
+from app.models.repo import Chunk, Repo
+from app.services.chunker import chunk_file
+from app.services.cloner import clone_and_extract
 from app.services.embedder import iter_embeddings, store_embeddings
 
 logger = logging.getLogger(__name__)
@@ -76,3 +79,85 @@ async def embed_pending_chunks(db: AsyncSession, repo_id: int) -> dict:
 
     logger.info("Repo %s: embedded %d chunks, status ready", repo_id, embedded)
     return {"embedded": embedded, "already_done": total_chunks - embedded, "status": "ready"}
+
+
+async def _set_status(db: AsyncSession, repo_id: int, status: str, **fields) -> None:
+    await db.execute(update(Repo).where(Repo.id == repo_id).values(status=status, **fields))
+    await db.commit()
+
+
+async def run_indexing_job(repo_id: int, url: str, github_token: str | None) -> None:
+    """Clone, chunk and embed a repo. Runs detached from the HTTP request.
+
+    Indexing can take tens of minutes on a rate-limited embedding account, far
+    longer than any browser or proxy will hold a connection open. So the
+    endpoint returns immediately and this runs in the background, writing its
+    progress to the repo row for the client to poll.
+
+    Opens its own session: the request's session is already closed by now.
+    """
+    async with async_session() as db:
+        try:
+            clone_result = await run_in_threadpool(clone_and_extract, url, github_token)
+        except Exception as e:
+            logger.exception("Clone failed for repo %s (%s)", repo_id, url)
+            await _set_status(db, repo_id, "failed", error=_short(e) or "Failed to clone repository")
+            return
+
+        try:
+            await _set_status(
+                db,
+                repo_id,
+                "indexing",
+                name=clone_result.name,
+                owner=clone_result.owner,
+                default_branch=clone_result.default_branch,
+                file_count=len(clone_result.files),
+                readme_content=clone_result.readme,
+                file_tree=clone_result.file_tree,
+                error=None,
+            )
+
+            all_chunks = []
+            for file_info in clone_result.files:
+                all_chunks.extend(
+                    chunk_file(
+                        content=file_info["content"],
+                        file_path=file_info["path"],
+                        language=file_info["language"],
+                    )
+                )
+
+            if not all_chunks:
+                await _set_status(db, repo_id, "failed", error="No indexable code files found")
+                return
+
+            db.add_all([
+                Chunk(
+                    repo_id=repo_id,
+                    file_path=c["file_path"],
+                    function_name=c.get("function_name"),
+                    class_name=c.get("class_name"),
+                    line_start=c["line_start"],
+                    line_end=c["line_end"],
+                    language=c["language"],
+                    code_text=c["code_text"],
+                )
+                for c in all_chunks
+            ])
+            await db.commit()
+
+            await embed_pending_chunks(db, repo_id)
+            logger.info("Repo %s indexed: %d chunks", repo_id, len(all_chunks))
+        except Exception as e:
+            logger.exception("Indexing failed for repo %s (%s)", repo_id, url)
+            await db.rollback()
+            await _set_status(
+                db, repo_id, "failed", error=_short(e) or "Indexing failed partway through"
+            )
+
+
+def _short(e: Exception, limit: int = 240) -> str:
+    """A message safe to show a user: type and text, truncated, no internals."""
+    msg = str(e).strip().replace("\n", " ")
+    return f"{type(e).__name__}: {msg}"[:limit] if msg else type(e).__name__
